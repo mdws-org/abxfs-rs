@@ -2,8 +2,8 @@
 // which takes a finalized root only when two independent beacon nodes report the same one and the light client
 // can start from it. A root is trusted for 14 days (site/light.js); a build older than that stops claiming proof.
 export const CHECKPOINTS = {
-  1: { root: '0x670e5bf55cb1cbff9488d158fa93365f39093f81563042950805971a323f6a99', slot: 15771104, date: '2026-11-30' },
-  11155111: { root: '0x4f5287da5ebcfc0cba66c2dddbed5e9395ebc8a3c12dba7ffa6a2cb0af4c00d3', slot: 11695328, date: '2026-11-30' },
+  1: { root: '0xbf0a920f26794bd03e677ea001a5adefb000e052ef83710cd7e262b39cb1ec04', slot: 15821600, date: '2026-12-07' },
+  11155111: { root: '0x294995febe3a0a148ec4e82fe5daed7f32150062181359eab986435ead3cfd55', slot: 11745792, date: '2026-12-07' },
 };
 // Beacon API servers with CORS that serve the light-client routes. None is trusted: a wrong reply fails its
 // signature or its Merkle branch. More than one is listed so that one being down does not end proving.
