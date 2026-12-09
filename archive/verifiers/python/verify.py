@@ -1,5 +1,5 @@
 #!/opt/homebrew/bin/python3
-"""Offline verifier for ABX archive bundles, format 1. Python 3.12."""
+"""Offline verifier for ABX archive bundles, formats 1 and 2. Python 3.12."""
 
 from __future__ import annotations
 
@@ -45,6 +45,13 @@ REGISTRY_IMPL = bytes.fromhex("4483f964f6711cb55f633820ed174e780369b99d")
 FACTORY = bytes.fromhex("43edb88c4b80fdd2adff2412a7bebf9df42cb40e")
 FACTORY_IMPL = bytes.fromhex("94eab8f73fd83407d26c006d159923760d483029")
 GAME_IMPL = bytes.fromhex("c08b8ffaf04abb1d7013b74a0e57eccbd7fa5a70")
+GAME_IMPLS_BY_FORMAT = {
+    "abx-archive/1": (GAME_IMPL,),
+    "abx-archive/2": (
+        GAME_IMPL,
+        bytes.fromhex("25bc6cc6b8731d038d87c5ca1cb707f16f927f46"),
+    ),
+}
 MESSAGE_PASSER = bytes.fromhex("4200000000000000000000000000000000000016")
 IMPL_SLOT = bytes.fromhex(
     "360894a13ba1a3210667c828492db98dca3e2076cc3735a920a3ca505d382bbc"
@@ -57,15 +64,12 @@ SECONDARY_SLOT = bytes.fromhex(
 SECONDARY_IMPL = bytes.fromhex("6490ba0a60cc7d3a59c9eee135d9eed24553a60d")
 BACKEND = bytes.fromhex("91520cdaaab44267e99d08fea7730d7a7c60e9c2")
 
-GAME_HEAD = (
-    bytes.fromhex(
-        "36602c57343d527f"
-        "9e4ac34f21c619cefc926c8bd93b54bf5a39c7ab2127a895af1cc0691d7e3dff"
-        "593da1005b363d3d373d3d3d3d61030a806062363936013d73"
-    )
-    + GAME_IMPL
-    + bytes.fromhex("5af43d3d93803e606057fd5bf3")
+GAME_HEAD_PREFIX = bytes.fromhex(
+    "36602c57343d527f"
+    "9e4ac34f21c619cefc926c8bd93b54bf5a39c7ab2127a895af1cc0691d7e3dff"
+    "593da1005b363d3d373d3d3d3d61030a806062363936013d73"
 )
+GAME_HEAD_SUFFIX = bytes.fromhex("5af43d3d93803e606057fd5bf3")
 
 
 class Rejection(Exception):
@@ -772,7 +776,11 @@ def content_schema(value: object, raw: dict[bytes, bytes]) -> dict:
 
 def index_schema(value: object, raw: dict[bytes, bytes]) -> dict:
     obj = object_fields(value, ("format", "project", "root", "proof", "content"))
-    require(obj["format"] == "abx-archive/1", "index", "unsupported format")
+    archive_format = obj["format"]
+    require(
+        isinstance(archive_format, str) and archive_format in GAME_IMPLS_BY_FORMAT,
+        "index", "unsupported format",
+    )
     project = object_fields(obj["project"], ("chain", "org", "token", "key"))
     chain = uint(project["chain"])
     require(chain in (1, 8453, 42161), "index", "unsupported project chain")
@@ -801,6 +809,7 @@ def index_schema(value: object, raw: dict[bytes, bytes]) -> dict:
         "index", "content store does not fit the parameter key",
     )
     return {
+        "format": archive_format,
         "project": parsed_project,
         "root": root,
         "proof": proof,
@@ -1207,29 +1216,29 @@ def check_address_word(
     checks.binding(evidence.address_at(address, slot) == expected, message)
 
 
-def base_contracts(evidence: Evidence, checks: SemanticChecks) -> int:
+def base_contracts(
+    evidence: Evidence, game_impls: tuple[bytes, ...], checks: SemanticChecks
+) -> int:
     requirements = (
         (PORTAL, IMPL_SLOT, PORTAL_IMPL, "portal implementation mismatch"),
         (PORTAL, 62, REGISTRY, "portal registry mismatch"),
         (REGISTRY, IMPL_SLOT, REGISTRY_IMPL, "registry implementation mismatch"),
         (REGISTRY, 1, FACTORY, "registry factory mismatch"),
         (FACTORY, IMPL_SLOT, FACTORY_IMPL, "factory implementation mismatch"),
-        (
-            FACTORY,
-            H(word(621), word(101)),
-            GAME_IMPL,
-            "factory game implementation mismatch",
-        ),
     )
     for address, slot, expected, message in requirements:
         check_address_word(evidence, address, slot, expected, checks, message)
+    checks.binding(
+        evidence.address_at(FACTORY, H(word(621), word(101))) in game_impls,
+        "factory game implementation mismatch",
+    )
     registry_word = evidence.get_word(REGISTRY, 6)
     checks.binding(registry_word & 0xFFFFFFFF == 621, "registry game type mismatch")
     return (registry_word >> 32) & ((1 << 64) - 1)
 
 
 def base_game_arguments(
-    evidence: Evidence, game: bytes, checks: SemanticChecks
+    evidence: Evidence, game: bytes, game_impls: tuple[bytes, ...], checks: SemanticChecks
 ) -> tuple[bytes, bytes, int] | None:
     account = evidence.account(game)
     checks.binding(account is not None, "game account does not exist")
@@ -1237,13 +1246,18 @@ def base_game_arguments(
         return None
 
     code = evidence.code(game)
-    checks.binding(code.startswith(GAME_HEAD), "game code prefix mismatch")
-    long_enough = len(code) >= len(GAME_HEAD) + 136 + 2
+    checks.binding(
+        code.startswith(GAME_HEAD_PREFIX)
+        and code[65:85] in game_impls
+        and code[85:98] == GAME_HEAD_SUFFIX,
+        "game code prefix mismatch",
+    )
+    long_enough = len(code) >= 98 + 136 + 2
     checks.binding(long_enough, "game code is too short")
     if not long_enough:
         return None
 
-    args = code[len(GAME_HEAD):-2]
+    args = code[98:-2]
     root_claim = args[20:52]
     extra = args[84:]
     l2_block = int.from_bytes(extra[:32], "big")
@@ -1342,7 +1356,9 @@ def verify_ethereum(proof: dict, project: dict, root: bytes) -> list[str]:
     return [anchor_line(header)]
 
 
-def verify_base(proof: dict, project: dict, root: bytes) -> list[str]:
+def verify_base(
+    proof: dict, project: dict, root: bytes, game_impls: tuple[bytes, ...]
+) -> list[str]:
     l1 = read_header(proof["l1"]["header"])
     l2 = read_header(proof["l2"]["header"])
     evidence1 = Evidence(
@@ -1351,8 +1367,8 @@ def verify_base(proof: dict, project: dict, root: bytes) -> list[str]:
     evidence2 = Evidence(l2.state_root, proof["l2"]["accounts"])
     checks = SemanticChecks()
 
-    retirement = base_contracts(evidence1, checks)
-    arguments = base_game_arguments(evidence1, proof["game"], checks)
+    retirement = base_contracts(evidence1, game_impls, checks)
+    arguments = base_game_arguments(evidence1, proof["game"], game_impls, checks)
     base_factory_record(evidence1, proof["game"], arguments, checks)
     base_game_state(evidence1, proof["game"], retirement, proof["final"], checks)
     base_l2(l2, evidence2, arguments, checks)
@@ -1423,12 +1439,14 @@ def verify_arbitrum(proof: dict, project: dict, root: bytes) -> list[str]:
     ]
 
 
-def verify_binding(proof: dict, project: dict, root: bytes) -> list[str]:
+def verify_binding(
+    proof: dict, project: dict, root: bytes, archive_format: str
+) -> list[str]:
     kind = proof["kind"]
     if kind == "ethereum":
         return verify_ethereum(proof, project, root)
     if kind == "base":
-        return verify_base(proof, project, root)
+        return verify_base(proof, project, root, GAME_IMPLS_BY_FORMAT[archive_format])
     if kind == "arbitrum":
         return verify_arbitrum(proof, project, root)
     if kind == "agreed":
@@ -1837,7 +1855,7 @@ class ContentVerifier:
 def make_listing(index: dict, binding: list[str], content: ContentVerifier) -> bytes:
     project = index["project"]
     lines = [
-        "abx-archive/1",
+        index["format"],
         (
             f"project {project['chain']} {hx(project['org'])} "
             f"{project['token']} {project['key']}"
@@ -1946,7 +1964,9 @@ def main(argv: list[str] | None = None) -> int:
         index = index_schema(parsed, raw)
         check_raw_walk(parsed, raw)
 
-        binding = verify_binding(index["proof"], index["project"], index["root"])
+        binding = verify_binding(
+            index["proof"], index["project"], index["root"], index["format"]
+        )
         content = ContentVerifier(index["content"], extracting=args.out is not None)
         content.verify(index["root"])
         listing = make_listing(index, binding, content)
