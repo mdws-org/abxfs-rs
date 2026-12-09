@@ -278,6 +278,13 @@ const reject = (name, cls, b) => vectors.push([name, b, `reject ${cls}\n`]);
 const clone = (v) => JSON.parse(JSON.stringify(v));
 const tree = vectors.find((v) => v[0] === 'synthetic-abxfs-small')[3];
 const rebuild = (index, blocks = tree.blocks, opts) => car(index, blocks, opts);
+// format: 2 is accepted for every kind of proof and printed as the index has it; any other is refused.
+{
+  const small = vectors.find((v) => v[0] === 'synthetic-abxfs-small');
+  const i = clone(small[3].index); i.format = 'abx-archive/2';
+  vectors.push(['synthetic-abxfs-small-format-2', rebuild(i), small[2].replace('abx-archive/1\n', 'abx-archive/2\n')]);
+}
+{ const i = clone(tree.index); i.format = 'abx-archive/3'; reject('bad-index-format', 'index', rebuild(i)); }
 // container
 reject('bad-container-block', 'container', rebuild(tree.index, tree.blocks, { corrupt: true }));
 reject('bad-container-order', 'container', rebuild(tree.index, tree.blocks, { swap: true }));
@@ -398,6 +405,11 @@ for (const file of process.argv.slice(3)) {
   {
     const i = clone(index); i.root = hex(K(enc.encode('another root')));
     reject(`bad-param-root-${name}`, 'param', car(i, blocks));
+  }
+  if (kind === 'base' && index.format === 'abx-archive/2') {
+    // Evidence that needs Base's second game implementation, under the format that knows only the first.
+    const i = clone(index); i.format = 'abx-archive/1';
+    reject(`bad-binding-format-1-${name}`, 'binding', car(i, blocks));
   }
   if (kind === 'base' && !index.proof.final) {
     const i = clone(index); i.proof.final = true;

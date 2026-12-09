@@ -17,8 +17,10 @@ var (
 	baseFactory      = mustHex20("0x43edb88c4b80fdd2adff2412a7bebf9df42cb40e")
 	baseFactoryImpl  = mustHex20("0x94eab8f73fd83407d26c006d159923760d483029")
 	baseGameImpl     = mustHex20("0xc08b8ffaf04abb1d7013b74a0e57eccbd7fa5a70")
+	baseGameImpl2    = mustHex20("0x25bc6cc6b8731d038d87c5ca1cb707f16f927f46")
 	basePasser       = mustHex20("0x4200000000000000000000000000000000000016")
-	baseGameHead     = mustHexBytes("0x36602c57343d527f9e4ac34f21c619cefc926c8bd93b54bf5a39c7ab2127a895af1cc0691d7e3dff593da1005b363d3d373d3d3d3d61030a806062363936013d73c08b8ffaf04abb1d7013b74a0e57eccbd7fa5a705af43d3d93803e606057fd5bf3")
+	baseGameHeadPre  = mustHexBytes("0x36602c57343d527f9e4ac34f21c619cefc926c8bd93b54bf5a39c7ab2127a895af1cc0691d7e3dff593da1005b363d3d373d3d3d3d61030a806062363936013d73")
+	baseGameHeadTail = mustHexBytes("0x5af43d3d93803e606057fd5bf3")
 
 	arbRollup        = mustHex20("0x4dceb440657f21083db8add07665f8ddbe1dcfc0")
 	arbPrimaryImpl   = mustHex20("0x7fc126ff51183a78c5e0437467f325f661d8df17")
@@ -577,6 +579,10 @@ func wordNamesAddress(w [32]byte, addr [20]byte) bool {
 	return [20]byte(w[12:32]) == addr
 }
 
+func isBaseGameImpl(addr [20]byte, format string) bool {
+	return addr == baseGameImpl || (format == "abx-archive/2" && addr == baseGameImpl2)
+}
+
 func computeParamSlots(token *big.Int, key string) ([32]byte, [32]byte) {
 	nsHash := keccak256([]byte("abx.storage.params"))
 	nsMinusOne := new(big.Int).Sub(new(big.Int).SetBytes(nsHash[:]), big.NewInt(1))
@@ -711,7 +717,7 @@ func verifyBindingAndParam(idx *bundleIndex) (bindingResult, error) {
 		if err != nil {
 			return bindingResult{}, err
 		}
-		if !wordNamesAddress(factImplW, baseFactoryImpl) || !wordNamesAddress(gameImplW, baseGameImpl) {
+		if !wordNamesAddress(factImplW, baseFactoryImpl) || !isBaseGameImpl([20]byte(gameImplW[12:32]), idx.format) {
 			return bindingResult{}, rejectf("binding", "Base factory or game implementation mismatch")
 		}
 
@@ -726,7 +732,10 @@ func verifyBindingAndParam(idx *bundleIndex) (bindingResult, error) {
 		if err != nil {
 			return bindingResult{}, err
 		}
-		if len(code) < 98+136+2 || !bytes.HasPrefix(code, baseGameHead) {
+		if len(code) < 98+136+2 ||
+			!bytes.Equal(code[:65], baseGameHeadPre) ||
+			!isBaseGameImpl([20]byte(code[65:85]), idx.format) ||
+			!bytes.Equal(code[85:98], baseGameHeadTail) {
 			return bindingResult{}, rejectf("binding", "Base dispute game bytecode invalid")
 		}
 		args := code[98 : len(code)-2]

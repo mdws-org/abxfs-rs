@@ -28,11 +28,16 @@ const upgraded = (message) => { throw new ProvedError('upgraded', message); };
 const PORTAL = '0x49048044d57e1c92a77f79988d21fa8faf74e97e', PORTAL_IMPL = '0x03863ab7f64b733cff85c8ff44a86601c568ca70';
 const REGISTRY = '0x909f6cf47ed12f010a796527f562bfc26c7f4e72', REGISTRY_IMPL = '0x4483f964f6711cb55f633820ed174e780369b99d';
 const FACTORY = '0x43edb88c4b80fdd2adff2412a7bebf9df42cb40e', FACTORY_IMPL = '0x94eab8f73fd83407d26c006d159923760d483029';
-const GAME_TYPE = 621, GAME_IMPL = 'c08b8ffaf04abb1d7013b74a0e57eccbd7fa5a70'; // AggregateVerifier
+const GAME_TYPE = 621;
+// AggregateVerifier. The factory moved from the first to the second on 2026-12-07: the same verified source and
+// settings, built with other prover image hashes, so one storage layout serves both. Games made under the
+// first stay in the factory's list and the registry still counts them, so a game of either is read.
+const GAME_IMPLS = ['c08b8ffaf04abb1d7013b74a0e57eccbd7fa5a70', '25bc6cc6b8731d038d87c5ca1cb707f16f927f46'];
 const IMPLEMENTATION_SLOT = '0x360894a13ba1a3210667c828492db98dca3e2076cc3735a920a3ca505d382bbc'; // EIP-1967
 const SLOT = (n) => '0x' + word(n);
-// A game is this 98-byte clone of the implementation, then its arguments, then two bytes giving their length.
-const CLONE_HEAD = '36602c57343d527f9e4ac34f21c619cefc926c8bd93b54bf5a39c7ab2127a895af1cc0691d7e3dff593da1005b363d3d373d3d3d3d61030a806062363936013d73' + GAME_IMPL + '5af43d3d93803e606057fd5bf3';
+// A game is this 98-byte clone of an implementation, then its arguments, then two bytes giving their length.
+const CLONE_HEADS = GAME_IMPLS.map((impl) => '36602c57343d527f9e4ac34f21c619cefc926c8bd93b54bf5a39c7ab2127a895af1cc0691d7e3dff593da1005b363d3d373d3d3d3d61030a806062363936013d73' + impl + '5af43d3d93803e606057fd5bf3');
+const CLONE_HEAD_LENGTH = CLONE_HEADS[0].length;
 const STATUS = { inProgress: 0, challengerWins: 1, defenderWins: 2 };
 
 // Base (L2).
@@ -48,8 +53,8 @@ async function game({ fin, urls, proxy, retirementTimestamp, deps }) {
   if (!own.exists) refuse(`there is no game at ${proxy}`);
   const code = (await provedCode({ urls, address: proxy, codeHash: own.codeHash, blockNumber: own.block.number })).slice(2);
   // The code is bound by its proved hash, and what is read from it is bound again by the factory's record below.
-  if (!code.startsWith(CLONE_HEAD) || code.length < CLONE_HEAD.length + 2 * 136 + 4) refuse(`the game at ${proxy} is not a clone of the implementation this viewer knows`);
-  const args = code.slice(CLONE_HEAD.length, -4);
+  if (!CLONE_HEADS.includes(code.slice(0, CLONE_HEAD_LENGTH)) || code.length < CLONE_HEAD_LENGTH + 2 * 136 + 4) refuse(`the game at ${proxy} is not a clone of an implementation this viewer knows`);
+  const args = code.slice(CLONE_HEAD_LENGTH, -4);
   // creator (20 bytes), root claim (32), L1 parent hash (32), then the extra data: L2 block (32), parent game (20), intermediate roots.
   const rootClaim = '0x' + args.slice(40, 104), extra = args.slice(168), l2Block = BigInt('0x' + extra.slice(0, 64));
   if (l2Block > BigInt(Number.MAX_SAFE_INTEGER)) refuse('the game names an L2 block too large to be one');
@@ -88,7 +93,7 @@ async function baseClaims({ fin, urls, deps = { provedAccount, provedCode } }) {
   if (Number(packed & 0xffffffffn) !== GAME_TYPE) refuse('the registry respects a game type this viewer does not read');
   const retirementTimestamp = Number((packed >> 32n) & 0xffffffffffffffffn);
   const factory = await implementation(FACTORY, FACTORY_IMPL, 'DisputeGameFactory', [hash(word(GAME_TYPE), word(101)), SLOT(104)]);
-  if (addressOf(factory.words[0]) !== '0x' + GAME_IMPL) upgraded('the factory creates games from another implementation');
+  if (!GAME_IMPLS.includes(addressOf(factory.words[0]).slice(2))) upgraded('the factory creates games from another implementation');
   const count = BigInt(factory.words[1]);
   if (count === 0n) refuse('the factory has created no games');
 

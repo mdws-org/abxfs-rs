@@ -149,7 +149,7 @@ func runVerify(bundlePath, outDir string, hasOut bool) error {
 	}
 
 	w := bufio.NewWriterSize(os.Stdout, 64*1024)
-	fmt.Fprint(w, "abx-archive/1\n")
+	fmt.Fprintf(w, "%s\n", idx.format)
 	fmt.Fprintf(w, "project %d %s %s %s\n",
 		idx.project.chain,
 		formatHex20(idx.project.org),

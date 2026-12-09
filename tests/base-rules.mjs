@@ -11,8 +11,11 @@ const k = (...h) => '0x' + hx(keccak256(fb(h.map((x) => x.replace(/^0x/, '')).jo
 const S = (n) => '0x' + w(n);
 const PORTAL = '0x49048044d57e1c92a77f79988d21fa8faf74e97e', REGISTRY = '0x909f6cf47ed12f010a796527f562bfc26c7f4e72', FACTORY = '0x43edb88c4b80fdd2adff2412a7bebf9df42cb40e';
 const IMPL = '0x360894a13ba1a3210667c828492db98dca3e2076cc3735a920a3ca505d382bbc';
-const GAME_IMPL = 'c08b8ffaf04abb1d7013b74a0e57eccbd7fa5a70';
-const HEAD = '36602c57343d527f9e4ac34f21c619cefc926c8bd93b54bf5a39c7ab2127a895af1cc0691d7e3dff593da1005b363d3d373d3d3d3d61030a806062363936013d73' + GAME_IMPL + '5af43d3d93803e606057fd5bf3';
+// Base's game implementations: the one in use from 2026-11 and the one the factory moved to on 2026-12-08
+// (the same source with other prover hashes). A game made under either counts.
+const GAME_IMPL = 'c08b8ffaf04abb1d7013b74a0e57eccbd7fa5a70', GAME_IMPL_2 = '25bc6cc6b8731d038d87c5ca1cb707f16f927f46';
+const headOf = (impl) => '36602c57343d527f9e4ac34f21c619cefc926c8bd93b54bf5a39c7ab2127a895af1cc0691d7e3dff593da1005b363d3d373d3d3d3d61030a806062363936013d73' + impl + '5af43d3d93803e606057fd5bf3';
+const HEAD = headOf(GAME_IMPL);
 const RETIRED = 1_000_000;
 
 // A game's code: head, creator, claim, L1 parent hash, L2 block, parent game, intermediate roots, length.
@@ -24,8 +27,8 @@ function gameCode({ claim, l2Block, head = HEAD }) {
 function world(tweak = () => {}) {
   const store = {}, code = {};
   const set = (a, slot, word) => { (store[a] ||= {})[slot] = '0x' + w(word); };
-  const addGame = (proxy, { claim, l2Block, createdAt, status, proofs = 1, respected = 1, type = 621, record = true }) => {
-    code[proxy] = gameCode({ claim, l2Block });
+  const addGame = (proxy, { claim, l2Block, createdAt, status, proofs = 1, respected = 1, type = 621, record = true, impl = GAME_IMPL }) => {
+    code[proxy] = gameCode({ claim, l2Block, head: headOf(impl) });
     set(proxy, S(0), BigInt(createdAt) | (BigInt(createdAt + 500) << 64n) | (BigInt(status) << 128n) | (1n << 136n) | (BigInt(respected) << 144n));
     set(proxy, S(7), (BigInt(proofs) << 64n) | 5n);
     const extra = code[proxy].slice(2 + HEAD.length + 168, -4);
@@ -65,6 +68,10 @@ const CASES = [
   ['the registry names another factory', at('after', (t) => t.set(REGISTRY, S(1), '0x' + '77'.repeat(20))), 'refuse'],
   ['the registry respects another game type', at('after', (t) => t.set(REGISTRY, S(6), 622n | (BigInt(RETIRED) << 32n))), 'refuse'],
   ['the factory makes games from another implementation', at('after', (t) => t.set(FACTORY, k(w(621), w(101)), '0x' + '77'.repeat(20))), 'upgraded'],
+  ['the factory moved to the newer implementation: the anchor is of the older, the newest of the newer', at('before', (t) => { t.set(FACTORY, k(w(621), w(101)), '0x' + GAME_IMPL_2); t.newest.impl = GAME_IMPL_2; }), OK],
+  ['both games are of the newer implementation', at('before', (t) => { t.set(FACTORY, k(w(621), w(101)), '0x' + GAME_IMPL_2); t.anchor.impl = GAME_IMPL_2; t.newest.impl = GAME_IMPL_2; }), OK],
+  ['the factory is still on the older implementation while a game of the newer exists', at('before', (t) => { t.newest.impl = GAME_IMPL_2; }), OK],
+  ['the newest game is a clone of an implementation not known here', at('before', (t) => { t.newest.impl = '77'.repeat(20); }), NO_LATEST],
   ['the factory has no games', at('before', (t) => { t.listLength = 0n; }), 'refuse'],
   ['the anchor game lost its challenge', at('before', (t) => { t.anchor.status = 1; }), 'refuse'],
   ['the anchor game is unresolved', at('before', (t) => { t.anchor.status = 0; }), 'refuse'],
