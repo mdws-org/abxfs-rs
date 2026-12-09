@@ -412,7 +412,8 @@ const REGISTRY: [u8; 20] = hex20("909f6cf47ed12f010a796527f562bfc26c7f4e72");
 const REGISTRY_IMPL: [u8; 20] = hex20("4483f964f6711cb55f633820ed174e780369b99d");
 const FACTORY: [u8; 20] = hex20("43edb88c4b80fdd2adff2412a7bebf9df42cb40e");
 const FACTORY_IMPL: [u8; 20] = hex20("94eab8f73fd83407d26c006d159923760d483029");
-const GAME_IMPL: [u8; 20] = hex20("c08b8ffaf04abb1d7013b74a0e57eccbd7fa5a70");
+/// Base's game implementations: format 1 knows the first, format 2 both.
+const GAME_IMPLS: [[u8; 20]; 2] = [hex20("c08b8ffaf04abb1d7013b74a0e57eccbd7fa5a70"), hex20("25bc6cc6b8731d038d87c5ca1cb707f16f927f46")];
 const GAME_TYPE: u64 = 621;
 const PASSER: [u8; 20] = hex20("4200000000000000000000000000000000000016");
 const ROLLUP: [u8; 20] = hex20("4dceb440657f21083db8add07665f8ddbe1dcfc0");
@@ -444,7 +445,7 @@ struct Project {
     key: String,
 }
 
-fn binding(ix: &Ix, p: &Project, root: &H256, v: &Value) -> R<Binding> {
+fn binding(ix: &Ix, p: &Project, root: &H256, v: &Value, format: u8) -> R<Binding> {
     let kind = v.get("kind").and_then(Value::as_str).unwrap_or("");
     let fits = matches!((kind, p.chain), ("ethereum", 1) | ("base", 8453) | ("arbitrum", 42161) | ("agreed" | "logged", 1 | 8453 | 42161));
     if !fits {
@@ -459,7 +460,7 @@ fn binding(ix: &Ix, p: &Project, root: &H256, v: &Value) -> R<Binding> {
             param_rule(&acc, &p.org, &p.token, &p.key, root)?;
             Ok(Binding { anchor: Some((hd.number, hd.hash)), l2: None, agreed: None, logged: None })
         }
-        "base" => base(p, root, v),
+        "base" => base(p, root, v, format),
         "arbitrum" => arbitrum(p, root, v),
         "agreed" => {
             let o = obj(v, &["kind", "block", "endpoints"], &[], "the proof")?;
@@ -480,7 +481,8 @@ fn binding(ix: &Ix, p: &Project, root: &H256, v: &Value) -> R<Binding> {
     }
 }
 
-fn base(p: &Project, root: &H256, v: &Value) -> R<Binding> {
+fn base(p: &Project, root: &H256, v: &Value, format: u8) -> R<Binding> {
+    let game_impls = &GAME_IMPLS[..if format == 1 { 1 } else { 2 }];
     let o = obj(v, &["kind", "final", "l1", "game", "l2"], &[], "the proof")?;
     let is_final = o["final"].as_bool().ok_or_else(|| Reject { class: "index", message: "final is not true or false".into() })?;
     let l1 = obj(&o["l1"], &["header", "accounts", "codes"], &[], "l1")?;
@@ -491,7 +493,7 @@ fn base(p: &Project, root: &H256, v: &Value) -> R<Binding> {
     let impl_slot = slot_hex(IMPL_SLOT);
     let names = |a: &[u8; 20], slot: &H256, want: &[u8; 20], what: &str| -> R<()> {
         if addr_of(&acc.word(a, slot)?) != *want {
-            return fail("binding", format!("{what} is not the one format 1 was written for"));
+            return fail("binding", format!("{what} is not one the format was written for"));
         }
         Ok(())
     };
@@ -505,7 +507,9 @@ fn base(p: &Project, root: &H256, v: &Value) -> R<Binding> {
     }
     let retirement = bits(&r6, 32, 64);
     names(&FACTORY, &impl_slot, &FACTORY_IMPL, "the factory's implementation")?;
-    names(&FACTORY, &kslot(&word_u64(GAME_TYPE), 101), &GAME_IMPL, "the game implementation")?;
+    if !game_impls.contains(&addr_of(&acc.word(&FACTORY, &kslot(&word_u64(GAME_TYPE), 101))?)) {
+        return fail("binding", "the game implementation is not one the format was written for");
+    }
     // The game.
     let codes = l1["codes"].as_array().ok_or_else(|| Reject { class: "index", message: "codes is not a list".into() })?;
     let codes: Vec<Vec<u8>> = codes.iter().map(|c| hex_bytes(c.as_str().unwrap_or(""), "a code")).collect::<R<_>>()?;
@@ -514,16 +518,18 @@ fn base(p: &Project, root: &H256, v: &Value) -> R<Binding> {
     }
     let ch = acc.code_hash(&game)?;
     let code = codes.iter().find(|c| keccak256(c) == ch).ok_or_else(|| Reject { class: "proof", message: "no code given hashes to the game's code hash".into() })?;
-    let head = [
-        &crate::hex::from_hex("36602c57343d527f9e4ac34f21c619cefc926c8bd93b54bf5a39c7ab2127a895af1cc0691d7e3dff593da1005b363d3d373d3d3d3d61030a806062363936013d73").unwrap()[..],
-        &GAME_IMPL,
-        &crate::hex::from_hex("5af43d3d93803e606057fd5bf3").unwrap(),
-    ]
-    .concat();
-    if !code.starts_with(&head) || code.len() < head.len() + 136 + 2 {
-        return fail("binding", "the game is not a clone of the game implementation");
+    // HEAD is 65 fixed bytes, the implementation's 20, and 13 fixed bytes.
+    let before = crate::hex::from_hex("36602c57343d527f9e4ac34f21c619cefc926c8bd93b54bf5a39c7ab2127a895af1cc0691d7e3dff593da1005b363d3d373d3d3d3d61030a806062363936013d73").unwrap();
+    let after = crate::hex::from_hex("5af43d3d93803e606057fd5bf3").unwrap();
+    const HEAD_LEN: usize = 98;
+    let clone_of_known = code.len() >= HEAD_LEN + 136 + 2
+        && code[..65] == before[..]
+        && code[85..HEAD_LEN] == after[..]
+        && game_impls.iter().any(|g| code[65..85] == g[..]);
+    if !clone_of_known {
+        return fail("binding", "the game is not a clone of a game implementation of the format");
     }
-    let args = &code[head.len()..code.len() - 2];
+    let args = &code[HEAD_LEN..code.len() - 2];
     let root_claim: H256 = args[20..52].try_into().unwrap();
     let extra = &args[84..];
     let l2_block = &extra[..32];
@@ -1055,9 +1061,11 @@ pub fn verify(bundle: &[u8]) -> R<Verified> {
     }
     let ix = Ix { blocks: &parsed.blocks };
     let top = obj(&index, &["format", "project", "root", "proof", "content"], &[], "the index")?;
-    if top["format"] != "abx-archive/1" {
-        return fail("index", "the format is not abx-archive/1");
-    }
+    let format: u8 = match top["format"].as_str() {
+        Some("abx-archive/1") => 1,
+        Some("abx-archive/2") => 2,
+        _ => return fail("index", "the format is not abx-archive/1 or abx-archive/2"),
+    };
     let po = obj(&top["project"], &["chain", "org", "token", "key"], &[], "the project")?;
     let chain = uint(&po["chain"], "the chain")?;
     if ![1, 8453, 42161].contains(&chain) {
@@ -1085,7 +1093,7 @@ pub fn verify(bundle: &[u8]) -> R<Verified> {
         _ => &["store", "dirs", "files", "nodes", "chunks"],
     };
     obj(&top["content"], content_keys, &[], "the content")?;
-    let b = binding(&ix, &p, &root, &top["proof"])?;
+    let b = binding(&ix, &p, &root, &top["proof"], format)?;
 
     let mut nodes = HashMap::new();
     if store != "bamfs1" {
@@ -1125,7 +1133,7 @@ pub fn verify(bundle: &[u8]) -> R<Verified> {
     }
 
     let mut out = String::new();
-    out.push_str("abx-archive/1\n");
+    out.push_str(&format!("abx-archive/{format}\n"));
     out.push_str(&format!("project {} {} {} {}\n", p.chain, h(&p.org), p.token_text, p.key));
     out.push_str(&format!("root {}\n", h(&root)));
     if let Some((n, hh)) = b.anchor {

@@ -1,4 +1,4 @@
-# ABX archive bundles, format 1
+# ABX archive bundles, formats 1 and 2
 
 An archive bundle holds one version of one ABX project, every byte of its files, and the evidence that the project named that version at a stated block. It is checked offline: no network, no node, no trust in whoever made it or served it. Anyone can write a verifier from this document alone. This document is the whole definition: where a verifier and this text disagree, the verifier is wrong; where two verifiers disagree on a test vector, this text is ambiguous and gets fixed.
 
@@ -48,7 +48,7 @@ Rules (each failure is class `container`):
 - The first block is the index block, and its CID is the one in the header. Every other block is raw.
 - `sha256(data)` equals the digest in each block's CID.
 - Raw blocks follow the index block in the order a walk of the index first reaches a link to each, with no CID twice. The walk takes an object's members in ascending order of their keys' UTF-8 bytes and an array's items in order, and descends into each value before going to the next. (This is the order in which IPFS exports the blocks under the index, so `ipfs dag export <index cid>` gives the bundle back byte for byte.)
-- No block, raw or index, is larger than 1,048,576 bytes, the largest block IPFS nodes pass to each other. (A project whose index would be larger cannot be bundled in format 1.)
+- No block, raw or index, is larger than 1,048,576 bytes, the largest block IPFS nodes pass to each other. (A project whose index would be larger cannot be bundled.)
 - Every raw block is referred to by the index at least once. Nothing follows the last block.
 
 A **byte string** in the index is one of: a hex string (for values of at most 1,024 bytes), or a JSON array of links, each `{"/": "<cid>"}`, whose blocks concatenated in order are the value. `<cid>` is the CID in its text form: `b` followed by the binary CID in RFC 4648 base32, lowercase, without padding. A link names a raw block in this bundle; one that names no block is class `container`. A builder uses a hex string for values of at most 1,024 bytes and links for longer values, splitting a value into blocks of 1,048,576 bytes with a shorter last block; a verifier accepts either form for any length.
@@ -59,7 +59,7 @@ The index block is UTF-8 JSON (RFC 8259) with no byte-order mark. A builder writ
 
 ```
 {
-  "format":  "abx-archive/1",
+  "format":  "abx-archive/1" | "abx-archive/2",                                          section 5
   "project": { "chain": <chain id>, "org": <address>, "token": "<decimal>", "key": "abxfs.cid" | "bamfs.cid" },
   "root":    <32-byte hex>,
   "proof":   { "kind": "ethereum" | "base" | "arbitrum" | "agreed" | "logged", ... },     section 6
@@ -133,7 +133,9 @@ The parameter rule, given a state root and the account evidence for the project'
 
 ## 5. Constants of the rollups
 
-As read from verified source on 2026-11-11. When one of these contracts is upgraded, bundles of format 1 can no longer be made under it, and a new format says what changed. All addresses are on Ethereum.
+As read from verified source on 2026-11-11. When one of these contracts is upgraded, bundles of the formats written before can no longer be made under it, and a new format says what changed. All addresses are on Ethereum.
+
+Format 2 differs from format 1 in one constant and nothing else: Base's game implementation. On 2026-12-07 Base's factory began creating games from a second implementation, the same verified source and compiler settings as the first, built with other prover image hashes, so storage layout and clone layout are unchanged. Games created under the first implementation remain in the factory's records and the registry treats them as before, and for some days the final game is one of them while the factory names the second. Under format 1 the only game implementation is the first. Under format 2 it is either, in each of the two places section 6.2 reads one (the implementation the factory names, and the implementation a game is a clone of), and the two need not be the same one. A verifier accepts both formats and applies each bundle's own; a builder writes format 2 for a `base` proof and format 1 for every other kind, so bundles of the other kinds keep the bytes they had.
 
 Base:
 
@@ -143,7 +145,7 @@ Base:
 | AnchorStateRegistry | `0x909f6cf47ed12f010a796527f562bfc26c7f4e72`, implementation `0x4483f964f6711cb55f633820ed174e780369b99d` |
 | DisputeGameFactory | `0x43edb88c4b80fdd2adff2412a7bebf9df42cb40e`, implementation `0x94eab8f73fd83407d26c006d159923760d483029` |
 | game type | 621 |
-| game implementation | `0xc08b8ffaf04abb1d7013b74a0e57eccbd7fa5a70` |
+| game implementation | `0xc08b8ffaf04abb1d7013b74a0e57eccbd7fa5a70`; in format 2 also `0x25bc6cc6b8731d038d87c5ca1cb707f16f927f46` |
 | EIP-1967 implementation slot | `0x360894a13ba1a3210667c828492db98dca3e2076cc3735a920a3ca505d382bbc` |
 | L2-to-L1 message passer (on Base) | `0x4200000000000000000000000000000000000016` |
 
@@ -180,9 +182,10 @@ The anchor is `l1.header`. Words below are read from `l1.accounts` at its state 
 
 1. `word(PORTAL, IMPL_SLOT)` names the portal implementation, and `word(PORTAL, 62)` names the registry.
 2. `word(REGISTRY, IMPL_SLOT)` names the registry implementation; `word(REGISTRY, 1)` names the factory. `r6 = word(REGISTRY, 6)`: bits 0..31 equal 621; `retirement` is bits 32..95.
-3. `word(FACTORY, IMPL_SLOT)` names the factory implementation; `word(FACTORY, H(word(621) ‖ word(101)))` names the game implementation.
+3. `word(FACTORY, IMPL_SLOT)` names the factory implementation; `word(FACTORY, H(word(621) ‖ word(101)))` names a game implementation of the bundle's format.
 4. The game: the account `game` exists. `code = code(game)`. Let `HEAD` be the 98 bytes
-   `36602c57343d527f9e4ac34f21c619cefc926c8bd93b54bf5a39c7ab2127a895af1cc0691d7e3dff593da1005b363d3d373d3d3d3d61030a806062363936013d73 ‖ c08b8ffaf04abb1d7013b74a0e57eccbd7fa5a70 ‖ 5af43d3d93803e606057fd5bf3`.
+   `36602c57343d527f9e4ac34f21c619cefc926c8bd93b54bf5a39c7ab2127a895af1cc0691d7e3dff593da1005b363d3d373d3d3d3d61030a806062363936013d73 ‖ impl ‖ 5af43d3d93803e606057fd5bf3`,
+   where `impl` is the 20 bytes `code[65..85]` and is a game implementation of the bundle's format (not necessarily the one step 3 read).
    `code` starts with `HEAD` and is at least 98 + 136 + 2 bytes long. `args` is `code` without `HEAD` and without its last 2 bytes. `rootClaim = args[20..52]`; `extra = args[84..]`; `l2Block` = `extra[0..32]` as an integer, at most 2^53 - 1.
 5. The factory's record of it: `uuid = H( word(621) ‖ rootClaim ‖ word(96) ‖ word(len(extra)) ‖ extra ‖ zero bytes to a multiple of 32 )`; `rec = word(FACTORY, H(uuid ‖ word(103)))`: its low 20 bytes are `game` and bits 224..255 equal 621.
 6. `word(REGISTRY, H(word(game) ‖ word(5)))` is zero (not blacklisted). Here `word(game)` is the address left-padded with zeros.
@@ -306,7 +309,7 @@ Names are bytes. BAMFS names and types must be valid UTF-8 (anything else is cla
 A verifier that accepts a bundle writes exactly this to standard output and exits with status 0:
 
 ```
-abx-archive/1
+<format>                                   (the index's `format`, as written there)
 project <chain> <org> <token> <key>
 root <root>
 anchor <number> <hash>                     (absent for agreed and logged)

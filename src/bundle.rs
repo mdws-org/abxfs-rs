@@ -230,8 +230,10 @@ fn entry_records(leaf: &[u8]) -> Result<Vec<(Vec<u8>, bool, H256)>> {
 
 /// The index and bundle bytes for one version.
 pub fn assemble(chain: u64, org: &[u8; 20], token: &str, key: &str, root: &H256, proof: Value, content: Value, blocks: Vec<Vec<u8>>) -> Result<Vec<u8>> {
+    // Format 2 exists for Base's second game implementation; other kinds keep format 1 and the bytes they had.
+    let format = if proof["kind"] == "base" { "abx-archive/2" } else { "abx-archive/1" };
     let index = json!({
-        "format": "abx-archive/1",
+        "format": format,
         "project": { "chain": chain, "org": hx(org), "token": token, "key": key },
         "root": hx(root),
         "proof": proof,
