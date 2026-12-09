@@ -290,7 +290,7 @@ function refusedPage(request) {
     (gatewayUrl(target) ? `<li><a href="${esc(gatewayUrl(target))}">ABX FS's own gateway</a></li>` : '') +
     `<li>another host of this viewer, if you know one</li>` +
     `<li>on your own machine, with the reader from <a href="https://github.com/mdws-org/abxfs-rs">mdws-org/abxfs-rs</a> (<code>abxfs-rs serve</code>)</li>` +
-    `<li>from the archive: <a href="${OWN}archive/manifest.json">the list of bundles</a>, each checkable offline</li></ul>` +
+    `<li>from the archive: <a href="https://github.com/mdws-org/abxfs-rs/releases/download/archive-bundles/manifest.json">the list of bundles</a>, each checkable offline</li></ul>` +
     (checkUrl(target) ? `<p><a href="${esc(checkUrl(target))}">What the chain says about this project</a></p>` : '') + `</main>`,
     { status: 451, headers: { 'content-type': 'text/html; charset=utf-8', 'x-content-type-options': 'nosniff', 'content-security-policy': PAGE_CSP } },
   );
