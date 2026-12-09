@@ -140,6 +140,7 @@ type contentInfo struct {
 }
 
 type bundleIndex struct {
+	format  string
 	project projectInfo
 	root    [32]byte
 	proof   proofInfo
@@ -154,7 +155,7 @@ func decodeIndex(rootVal jsonValue, rawMap map[[36]byte][]byte) (*bundleIndex, e
 		return nil, err
 	}
 	formatStr, err := expectString(top["format"])
-	if err != nil || formatStr != "abx-archive/1" {
+	if err != nil || (formatStr != "abx-archive/1" && formatStr != "abx-archive/2") {
 		return nil, rejectf("index", "unsupported or invalid format")
 	}
 
@@ -182,6 +183,7 @@ func decodeIndex(rootVal jsonValue, rawMap map[[36]byte][]byte) (*bundleIndex, e
 	}
 
 	return &bundleIndex{
+		format:  formatStr,
 		project: proj,
 		root:    bundleRoot,
 		proof:   prf,
