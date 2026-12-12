@@ -12,6 +12,8 @@ import { shown, usable } from './bamfs.js';
 const MAX_BUNDLE_BYTES = 64 * 1024 * 1024;
 const MAX_BLOCK_BYTES = 1_048_576;
 const MAX_NODE_READS = 1_048_576, MAX_ENTRIES = 65_536, MAX_DEPTH = 64;
+// What a bundle may come to once its links are followed: a small bundle can name one block many times.
+const MAX_CONTENT_BYTES = 256 * 1024 * 1024;
 const BAMFS_BACKEND = fromHex('0x91520cdaaab44267e99d08fea7730d7a7c60e9c2');
 const ZERO = '0x' + '0'.repeat(64);
 const HEADER_START = fromHex('0x3ba265726f6f747381d82a582600'), HEADER_END = fromHex('0x6776657273696f6e01');
@@ -26,8 +28,10 @@ const same = (a, b) => a.length === b.length && a.every((x, i) => x === b[i]);
 const id32 = (v, what) => { if (typeof v !== 'string' || !/^0x[0-9a-f]{64}$/.test(v)) refuse(`${what} is not 32 bytes of hex`); return v; };
 const own = (o, k) => (o !== null && typeof o === 'object' && !Array.isArray(o) && Object.hasOwn(o, k) ? o[k] : undefined);
 const list = (v, what) => { if (!Array.isArray(v)) refuse(`${what} is not a list`); return v; };
+const tooLarge = () => { throw new LookupError('toolarge', `the archived copy holds more than ${MAX_CONTENT_BYTES / 1048576} MiB`); };
 const text = (bytes, what) => { try { return new TextDecoder('utf-8', { fatal: true }).decode(bytes); } catch { return refuse(`${what} is not UTF-8`); } };
 const loose = new TextDecoder('utf-8', { fatal: false, ignoreBOM: true });
+const asIs = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
 
 const B32 = 'abcdefghijklmnopqrstuvwxyz234567';
 function cidText(cid) {
@@ -92,11 +96,15 @@ function trees(nodes, bytesOf, used, budget) {
   return { leaves };
 }
 
+// Entries are counted as they are read, each time the walk meets them (section 12).
+const countEntries = (budget, n) => { if ((budget.entries += n) > MAX_ENTRIES) refuse('it lists too many entries'); };
+
 // The records of one entry leaf: uint8 0, uint16 n, n offsets, then n of (uint8 length, name, uint8 isDir, cid).
-function leafEntries(leaf) {
+function leafEntries(leaf, budget) {
   if (leaf.length < 3) refuse('an entry leaf is too short');
   const n = be(leaf, 1, 2), area = 3 + 2 * n, out = [];
   if (n < 1 || area > leaf.length) refuse('an entry leaf does not hold the entries it counts');
+  countEntries(budget, n);
   let at = area;
   for (let i = 0; i < n; i++) {
     if (area + be(leaf, 3 + 2 * i, 2) !== at) refuse('an entry leaf\'s offsets do not match its records');
@@ -131,7 +139,7 @@ function abxfs(c, bytesOf, used, budget) {
     dir(cid, d) {
       const root = id32(own(d, 'root'), 'a directory root');
       if (H(Uint8Array.of(0x32), fromHex(root)) !== cid) refuse(`directory ${cid}: its root does not hash to its CID`);
-      return root === ZERO ? [] : leaves(root, 0x42, 36, undefined, []).flatMap(leafEntries);
+      return root === ZERO ? [] : leaves(root, 0x42, 36, undefined, []).flatMap((leaf) => leafEntries(leaf, budget));
     },
     file(cid, f) {
       const root = id32(own(f, 'root'), 'a file root'), codec = id32(own(f, 'codec'), 'a codec'), outputHash = id32(own(f, 'outputHash'), 'an output hash');
@@ -200,7 +208,7 @@ function bamfs2(c, bytesOf, used, budget) {
     dir(cid, d) {
       const root = id32(own(d, 'root'), 'a directory root');
       if (H(Uint8Array.of(0x12), fromHex(root)) !== cid) refuse(`directory ${cid}: its root does not hash to its CID`);
-      return leaves(root, 0x22, 36, undefined, []).flatMap(leafEntries).map(bamfsName);
+      return leaves(root, 0x22, 36, undefined, []).flatMap((leaf) => leafEntries(leaf, budget)).map(bamfsName);
     },
     file(cid, f) {
       const root = id32(own(f, 'root'), 'a file root'), size = own(f, 'size');
@@ -225,10 +233,12 @@ function bamfs2(c, bytesOf, used, budget) {
   };
 }
 
-function bamfs1(c, bytesOf, used) {
+function bamfs1(c, bytesOf, used, budget) {
   return {
     dir(cid, d) {
-      const entries = list(own(d, 'entries'), 'a directory\'s entries').map((e) => {
+      const records = list(own(d, 'entries'), 'a directory\'s entries');
+      countEntries(budget, records.length);
+      const entries = records.map((e) => {
         const isDir = own(e, 'isDir');
         if (typeof isDir !== 'boolean') refuse('an entry is neither a file nor a directory');
         return { bytes: bytesOf(own(e, 'name'), 'an entry name'), isDir, cid: id32(own(e, 'cid'), 'an entry CID') };
@@ -257,40 +267,56 @@ async function openBundle(bytes, root) {
     try { index = JSON.parse(text(indexBytes, 'its index')); } catch (e) { if (e instanceof LookupError) throw e; refuse('its index is not JSON'); }
     if (own(index, 'root') !== root) refuse('it is of another root');
     const linked = new Set();
+    const used = { nodes: new Set(), chunks: new Set() }, budget = { reads: 0, entries: 0, bytes: 0 };
+    // Every byte string is counted each time it is read, before its blocks are joined.
+    const charge = (n) => { if ((budget.bytes += n) > MAX_CONTENT_BYTES) tooLarge(); };
     const bytesOf = (v, what) => {
-      if (typeof v === 'string') { if (!/^0x([0-9a-f]{2})*$/.test(v)) refuse(`${what} is not hex`); return fromHex(v); }
-      return concat(list(v, what).map((link) => {
+      if (typeof v === 'string') { if (!/^0x([0-9a-f]{2})*$/.test(v)) refuse(`${what} is not hex`); charge(v.length / 2 - 1); return fromHex(v); }
+      const parts = list(v, what).map((link) => {
         const cid = own(link, '/');
         if (typeof cid !== 'string' || !blocks.has(cid)) refuse(`${what} names a block that is not in it`);
         linked.add(cid);
+        charge(blocks.get(cid).length);
         return blocks.get(cid);
-      }));
+      });
+      return concat(parts);
     };
     const c = own(index, 'content'), store = own(c, 'store');
-    const used = { nodes: new Set(), chunks: new Set() }, budget = { reads: 0, entries: 0 };
-    const rules = store === 'abxfs' ? abxfs(c, bytesOf, used, budget) : store === 'bamfs2' ? bamfs2(c, bytesOf, used, budget) : store === 'bamfs1' ? bamfs1(c, bytesOf, used) : refuse('it is of a store this viewer does not know');
+    const rules = store === 'abxfs' ? abxfs(c, bytesOf, used, budget) : store === 'bamfs2' ? bamfs2(c, bytesOf, used, budget) : store === 'bamfs1' ? bamfs1(c, bytesOf, used, budget) : refuse('it is of a store this viewer does not know');
     const dirList = byCid(own(c, 'dirs'), 'its directories'), fileList = byCid(own(c, 'files'), 'its files');
     for (const cid of dirList.keys()) if (fileList.has(cid)) refuse(`${cid} is both a directory and a file`);
 
-    const dirs = new Map(), files = new Map(), within = new Set();
+    const dirs = new Map(), files = new Map(), within = new Set(), under = new Map();
     const file = (cid) => {
       if (!files.has(cid)) {
         if (!fileList.has(cid)) refuse(`file ${cid} is not in it`);
         files.set(cid, rules.file(cid, fileList.get(cid)));
       }
     };
+    // A directory under two names is read once and counted at each: `under` holds what one occurrence adds
+    // (its entries, its files' bytes, the levels below it), so that the listing cannot outgrow the limits.
     const dir = (cid, depth) => {
       if (within.has(cid)) refuse(`directory ${cid} contains itself`);
-      if (dirs.has(cid)) return;
       if (depth > MAX_DEPTH) refuse('its directories nest too deep');
+      if (under.has(cid)) {
+        const again = under.get(cid);
+        if (depth + again.levels > MAX_DEPTH) refuse('its directories nest too deep');
+        countEntries(budget, again.entries);
+        return again;
+      }
       if (!dirList.has(cid)) refuse(`directory ${cid} is not in it`);
       const entries = rules.dir(cid, dirList.get(cid));
-      if ((budget.entries += entries.length) > MAX_ENTRIES) refuse('it lists too many entries');
       if (new Set(entries.map((e) => toHex(e.bytes))).size !== entries.length) refuse(`directory ${cid} lists a name twice`);
+      const mine = { entries: entries.length, bytes: 0, levels: 0 };
       within.add(cid);
-      for (const e of entries) if (e.isDir) dir(e.cid, depth + 1); else file(e.cid);
+      for (const e of entries) {
+        if (e.isDir) { const sub = dir(e.cid, depth + 1); mine.entries += sub.entries; mine.bytes += sub.bytes; mine.levels = Math.max(mine.levels, sub.levels + 1); } else { file(e.cid); mine.bytes += files.get(e.cid).body.length; }
+        if (mine.bytes > MAX_CONTENT_BYTES) tooLarge();
+      }
       within.delete(cid);
       dirs.set(cid, entries);
+      under.set(cid, mine);
+      return mine;
     };
     const kind = dirList.has(root) ? 'directory' : 'file';
     if (kind === 'directory') dir(root, 0); else file(root);
@@ -314,7 +340,7 @@ function treeOf(root, kind, store, dirs, files) {
   const items = [];
   const walk = (cid, prefix) => {
     for (const e of dirs.get(cid)) {
-      const { name, valid } = store === 'abxfs' ? entryName(e.bytes) : ((t) => ({ name: t, valid: usable(t) }))(text(e.bytes, 'an entry name'));
+      const { name, valid } = store === 'abxfs' ? entryName(e.bytes) : ((t) => ({ name: t, valid: usable(t) }))(asIs.decode(e.bytes));
       if (!valid) { items.push({ path: prefix + name, cid: e.cid, isDir: e.isDir, invalid: true, info: e.isDir || store !== 'abxfs' ? null : sized(e.cid) }); continue; }
       if (e.isDir) { items.push({ path: prefix + name + '/', cid: e.cid, isDir: true }); walk(e.cid, prefix + name + '/'); } else items.push({ path: prefix + name, cid: e.cid, isDir: false, info: sized(e.cid) });
     }

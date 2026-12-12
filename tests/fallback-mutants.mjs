@@ -8,12 +8,12 @@ const root = join(new URL('.', import.meta.url).pathname, '..');
 const src = await readFile(join(root, 'view-dist/_abxfs/sw.js'), 'utf8');
 const MUTANTS = [
   ['a failed check staying a failure', "    if (e.kind !== 'rpc') throw e;\n    let got;", '    let got;'],
-  ['the 5 minute hold', 'until: Date.now() + ARCHIVE_HOLD_MS };', 'until: Date.now() + ARCHIVE_HOLD_MS * 1000 };'],
+  ['the 5 minute hold', 'const until = Date.now() + ARCHIVE_HOLD_MS;', 'const until = Date.now() + ARCHIVE_HOLD_MS * 1000;'],
   ['a tree from the archive read again after the hold', "  if (treeHeld.has(root) && treeHeld.get(root) <= Date.now()) { treeHeld.delete(root); trees.delete(root); }", ''],
   ['the download stopping at the limit', "    if (n > limit) { rd.cancel().catch(() => {}); return null; }", ''],
   ['the endpoints\' error shown when the archive fails', "throw a.kind === 'toolarge' ? a : e;", 'throw a;'],
   ['a bundle only of the root asked for', '.filter((v) => v.root === root && v.project.chain === target.chainId)', '.filter((v) => v.project.chain === target.chainId)'],
-  ['the page for a project with no root', "      if (e.kind === 'rpc' && target.kind === 'project') return noRootPage(request, e);", ''],
+  ['the page for a project with no root', "      if (e.kind === 'rpc' && target.kind === 'project') return await noRootPage(request, e);", ''],
   ['the offer naming the newest version\'s own address', "const at = newest && viewUrl({ kind: 'root', chainId: target.chainId, root: newest.root }, self.location);", "const at = newest && viewUrl(target, self.location);"],
   ['the source header', "    if (fromBundle.has(entry.cid)) headers['x-abxfs-source'] = 'archive; checked against the root';", ''],
   ['the source header only on files from a bundle', "if (fromBundle.has(entry.cid)) headers['x-abxfs-source']", "if (true) headers['x-abxfs-source']"],

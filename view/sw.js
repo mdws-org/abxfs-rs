@@ -412,7 +412,7 @@ function treeOf(root) {
     // A root no ABX FS store knows may be a BAMFS root; the hashes settle which, not the name it was found under.
     const read = orArchive(root,
       () => checkedRead((ctx) => walk(ctx, root)).catch((e) => { if (e.kind !== 'notfound') throw e; return checkedRead((ctx) => bamfsWalk(ctx, root)); }),
-      (bundle) => { treeHeld.set(root, archived.until); return bundle.tree; });
+      (bundle) => { treeHeld.set(root, bundle.until); return bundle.tree; });
     trees.set(root, read.then((r) => {
       if (r.kind === 'file') return { kind: 'file', files: new Map([['', { cid: root, info: r.info }]]), dirs: new Set(), unnamed: 0 };
       const files = new Map(), dirs = new Set();
@@ -440,7 +440,7 @@ function treeOf(root) {
 const ARCHIVE = 'https://fromchain-archive.pages.dev/';
 const ARCHIVE_HOLD_MS = 5 * 60_000;
 const MANIFEST_BYTES = 8 * 1024 * 1024;
-let archived = null; // { root, bundle: Promise, until }
+let archived = null; // { root, bundle: Promise of a bundle with its own `until`, until }
 const fromBundle = new Set(); // the CIDs of files whose bytes came from a bundle
 
 // A response's bytes, or null past `limit`, without reading the rest.
@@ -484,6 +484,7 @@ async function listed(root) {
 const tooLarge = () => new LookupError('toolarge', `the archived copy is more than ${MAX_BUNDLE_BYTES / 1048576} MiB`);
 function fromArchive(root) {
   if (archived && archived.root === root && archived.until > Date.now()) return archived.bundle;
+  const until = Date.now() + ARCHIVE_HOLD_MS;
   const bundle = (async () => {
     const entry = await listed(root);
     if (!entry) throw new LookupError('rpc', 'the archive lists no copy of this root');
@@ -493,10 +494,11 @@ function fromArchive(root) {
     if (!r.ok) throw new LookupError('rpc', `the archive answered HTTP ${r.status}`);
     const bytes = await cappedBytes(r, MAX_BUNDLE_BYTES).catch((e) => { throw new LookupError('rpc', `could not read the archived copy (${e.message})`); });
     if (!bytes) throw tooLarge();
-    return openBundle(bytes, root);
+    return Object.assign(await openBundle(bytes, root), { until });
   })();
-  archived = { root, bundle, until: Date.now() + ARCHIVE_HOLD_MS };
-  bundle.catch(() => { if (archived && archived.bundle === bundle) archived = null; });
+  archived = { root, bundle, until };
+  const drop = () => { if (archived && archived.bundle === bundle) archived = null; };
+  bundle.then(() => setTimeout(drop, ARCHIVE_HOLD_MS), drop);
   return bundle;
 }
 
@@ -545,7 +547,7 @@ function contentOf(cid, info, root) {
   if (bodies.has(cid)) return Promise.resolve(bodies.get(cid));
   if (!reading.has(cid)) {
     // A record that came from a bundle cannot be read from the stores, so its bytes come from a bundle too.
-    const read = () => (info.archive ? Promise.reject(new LookupError('rpc', 'the endpoints could not be reached')) : checkedRead((ctx) => (info.generation ? bamfsRead(ctx, cid, info) : readFile(ctx, cid, info))));
+    const read = () => (info.archive ? Promise.reject(new LookupError('rpc', 'the endpoints could not be reached')) : checkedRead((ctx) => (info.generation ? bamfsRead(ctx, cid, info) : readFile(ctx, cid, info))).then((body) => { fromBundle.delete(cid); return body; }));
     const take = (bundle) => { const body = bundle.body(cid); if (body) fromBundle.add(cid); return body; };
     reading.set(cid, oneOfFew(() => orArchive(root, read, take)).then((body) => { remember(cid, body); return body; }));
     reading.get(cid).finally(() => reading.delete(cid)).catch(() => {});
@@ -595,7 +597,7 @@ function problem(request, status, title, detail) {
 async function noRootPage(request, e) {
   const [status, title] = WHY.rpc;
   if (request.mode !== 'navigate') return problem(request, status, title, e.message);
-  const mine = (await versionsAt(OWN_MANIFEST)).filter((v) => v.project.chain === target.chainId && String(v.project.org).toLowerCase() === target.org && v.project.token === target.token &&
+  const mine = (await versionsAt(OWN_MANIFEST)).filter((v) => v.project.chain === target.chainId && typeof v.project.org === 'string' && v.project.org.toLowerCase() === target.org && v.project.token === target.token &&
     typeof v.root === 'string' && /^0x[0-9a-f]{64}$/.test(v.root) && v.seen && Number.isSafeInteger(v.seen.block));
   const newest = mine.sort((a, b) => b.seen.block - a.seen.block)[0];
   const at = newest && viewUrl({ kind: 'root', chainId: target.chainId, root: newest.root }, self.location);
@@ -816,7 +818,7 @@ async function answer(event) {
   try {
     let root;
     try { root = await rootFor(event); } catch (e) {
-      if (e.kind === 'rpc' && target.kind === 'project') return noRootPage(request, e);
+      if (e.kind === 'rpc' && target.kind === 'project') return await noRootPage(request, e);
       throw e;
     }
     const tree = await treeOf(root);

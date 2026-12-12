@@ -1,5 +1,5 @@
-// site/bundle.js with one check removed at a time; tests/bundle-vectors.mjs or tests/bundle-tamper.mjs must FAIL
-// against each.
+// site/bundle.js with one check removed at a time; tests/bundle-vectors.mjs, tests/bundle-tamper.mjs or
+// tests/bundle-limits.mjs must FAIL against each.
 // usage: node tests/bundle-mutants.mjs
 import { readFile, writeFile, rm } from 'node:fs/promises';
 import { spawnSync } from 'node:child_process';
@@ -21,6 +21,14 @@ const MUTANTS = [
   ['nothing the root does not reach', "if (dirs.size !== dirList.size || files.size !== fileList.size || used.nodes.size !== count(own(c, 'nodes')) || used.chunks.size !== count(own(c, 'chunks'))) refuse('it holds something the root does not reach');", ''],
   ['a BAMFS name that is UTF-8', "const bamfsName = (e) => ({ ...e, bytes: new TextEncoder().encode(text(e.bytes, 'an entry name')) });", "const bamfsName = (e) => e;"],
   ['a CID once in a list', "if (out.has(cid)) refuse(`${cid} is in ${what} twice`);", ''],
+  ['entries counted as a leaf is read', "  countEntries(budget, n);\n", ''],
+  ['entries counted as a list is read (BAMFS 1)', "      countEntries(budget, records.length);\n", ''],
+  ['entries counted each time a directory is met', "        countEntries(budget, again.entries);\n", ''],
+  ['levels counted each time a directory is met', "if (depth + again.levels > MAX_DEPTH) refuse('its directories nest too deep');", ''],
+  ['no more than 64 levels', "      if (depth > MAX_DEPTH) refuse('its directories nest too deep');\n      if (under.has(cid)) {", '      if (under.has(cid)) {'],
+  ['bytes counted before blocks are joined', "        charge(blocks.get(cid).length);\n", ''],
+  ['bytes counted each time a file is met', "        if (mine.bytes > MAX_CONTENT_BYTES) tooLarge();\n", ''],
+  ['one byte-order mark dropped from a BAMFS name, not two', "(asIs.decode(e.bytes));", "(text(e.bytes, 'an entry name'));"],
 ];
 // Rules of archive/ARCHIVE.md that the reader keeps, and whose removal alone cannot change what is served: what
 // each one looks at is already bound to the root by a hash above it, or another check refuses the same bundle.
@@ -40,7 +48,7 @@ const SECOND_GUARDS = [
   ['a bundle of the root asked for', "if (own(index, 'root') !== root) refuse('it is of another root');", ''],
 ];
 const run = (file) => {
-  for (const test of ['bundle-vectors.mjs', 'bundle-tamper.mjs']) {
+  for (const test of ['bundle-vectors.mjs', 'bundle-tamper.mjs', 'bundle-limits.mjs']) {
     const r = spawnSync(process.execPath, [join(root, 'tests', test), file], { encoding: 'utf8' });
     if (r.status !== 0) return { status: r.status, stdout: r.stdout, test };
   }
