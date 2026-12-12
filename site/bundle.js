@@ -308,7 +308,8 @@ async function openBundle(bytes, root) {
 
 // The names and paths as the chain readers give them: chain.js's rules for ABX FS, bamfs.js's for BAMFS.
 function treeOf(root, kind, store, dirs, files) {
-  const sized = (cid) => { const f = files.get(cid); return store === 'abxfs' ? { ...f.info, size: f.body.length } : f.info; };
+  // `archive` marks a record the chain readers cannot use: it lacks what only the stores report.
+  const sized = (cid) => { const f = files.get(cid); return { ...f.info, ...(store === 'abxfs' ? { size: f.body.length } : {}), archive: true }; };
   if (kind === 'file') return { kind, info: sized(root) };
   const items = [];
   const walk = (cid, prefix) => {

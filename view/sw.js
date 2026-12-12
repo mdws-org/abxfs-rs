@@ -23,6 +23,7 @@ import { computedAt } from './evm-state.js';
 import { keccak256 } from './keccak-lookup.js';
 import { readFile as bamfsRead, walk as bamfsWalk } from './bamfs.js';
 import { refuses } from './refuse.js';
+import { MAX_BUNDLE_BYTES, openBundle } from './bundle.js';
 
 const TOKEN_PARAM = '0x6bd39222'; // tokenParam(uint256,bytes32)
 const KEY_CID = '61627866732e636964'.padEnd(64, '0'); // "abxfs.cid"
@@ -404,11 +405,14 @@ async function pinned(clientId) {
 /* ── the tree under a root ───────────────────────────────────────────────── */
 
 // root -> Promise<{ kind, files: Map(path -> { cid, info }), dirs: Set(path), unnamed }>
-const trees = new Map();
+const trees = new Map(), treeHeld = new Map(); // treeHeld: root -> until when a tree read from the archive is used
 function treeOf(root) {
+  if (treeHeld.has(root) && treeHeld.get(root) <= Date.now()) { treeHeld.delete(root); trees.delete(root); }
   if (!trees.has(root)) {
     // A root no ABX FS store knows may be a BAMFS root; the hashes settle which, not the name it was found under.
-    const read = checkedRead((ctx) => walk(ctx, root)).catch((e) => { if (e.kind !== 'notfound') throw e; return checkedRead((ctx) => bamfsWalk(ctx, root)); });
+    const read = orArchive(root,
+      () => checkedRead((ctx) => walk(ctx, root)).catch((e) => { if (e.kind !== 'notfound') throw e; return checkedRead((ctx) => bamfsWalk(ctx, root)); }),
+      (bundle) => { treeHeld.set(root, archived.until); return bundle.tree; });
     trees.set(root, read.then((r) => {
       if (r.kind === 'file') return { kind: 'file', files: new Map([['', { cid: root, info: r.info }]]), dirs: new Set(), unnamed: 0 };
       const files = new Map(), dirs = new Set();
@@ -424,6 +428,92 @@ function treeOf(root) {
     if (trees.size > 8) trees.delete(trees.keys().next().value);
   }
   return trees.get(root);
+}
+
+/* ── the archive ─────────────────────────────────────────────────────────── */
+
+// When no endpoint can be reached for a directory or a file, its bytes are taken from the archive bundle of the
+// same root (archive/ARCHIVE.md), fetched from ARCHIVE. A bundle is asked for only once this worker has the
+// root, every byte of it is checked against that root before any is served (bundle.js), and a root is never
+// taken from the archive. Nothing of a bundle goes into this origin's storage, which a project's scripts can
+// write: one bundle is held in memory for ARCHIVE_HOLD_MS, and after that the endpoints are asked again.
+const ARCHIVE = 'https://fromchain-archive.pages.dev/';
+const ARCHIVE_HOLD_MS = 5 * 60_000;
+const MANIFEST_BYTES = 8 * 1024 * 1024;
+let archived = null; // { root, bundle: Promise, until }
+const fromBundle = new Set(); // the CIDs of files whose bytes came from a bundle
+
+// A response's bytes, or null past `limit`, without reading the rest.
+async function cappedBytes(r, limit) {
+  if (Number(r.headers.get('content-length')) > limit) return null;
+  const rd = r.body.getReader(), parts = [];
+  let n = 0;
+  for (;;) {
+    const { done, value } = await rd.read();
+    if (done) break;
+    n += value.length;
+    if (n > limit) { rd.cancel().catch(() => {}); return null; }
+    parts.push(value);
+  }
+  const out = new Uint8Array(n);
+  let at = 0;
+  for (const p of parts) { out.set(p, at); at += p.length; }
+  return out;
+}
+const outside = (url) => fetch(url, { credentials: 'omit', redirect: 'error', cache: 'no-store', signal: AbortSignal.timeout(60_000) });
+// The versions a manifest lists (ARCHIVE.md section 13), or none. A manifest is a list and proves nothing.
+async function versionsAt(url) {
+  try {
+    const r = await outside(url);
+    const bytes = r.ok ? await cappedBytes(r, MANIFEST_BYTES) : null;
+    const versions = bytes && JSON.parse(new TextDecoder().decode(bytes)).versions;
+    return Array.isArray(versions) ? versions.filter((v) => v && typeof v === 'object' && v.project && typeof v.project === 'object' && Array.isArray(v.bundles)) : [];
+  } catch { return []; }
+}
+const OWN_MANIFEST = `${OWN}archive/manifest.json`;
+// The smallest bundle listed for a root: every bundle of a root holds the same content.
+async function listed(root) {
+  for (const url of [`${ARCHIVE}manifest.json`, OWN_MANIFEST]) {
+    const bundles = (await versionsAt(url)).filter((v) => v.root === root && v.project.chain === target.chainId).flatMap((v) => v.bundles)
+      .map((b) => ({ cid: b && b.bundle && b.bundle['/'], bytes: b && b.bytes }))
+      .filter((b) => typeof b.cid === 'string' && /^b[a-z2-7]{50,70}$/.test(b.cid) && Number.isSafeInteger(b.bytes));
+    if (bundles.length) return bundles.sort((a, b) => a.bytes - b.bytes)[0];
+  }
+  return null;
+}
+const tooLarge = () => new LookupError('toolarge', `the archived copy is more than ${MAX_BUNDLE_BYTES / 1048576} MiB`);
+function fromArchive(root) {
+  if (archived && archived.root === root && archived.until > Date.now()) return archived.bundle;
+  const bundle = (async () => {
+    const entry = await listed(root);
+    if (!entry) throw new LookupError('rpc', 'the archive lists no copy of this root');
+    if (entry.bytes > MAX_BUNDLE_BYTES) throw tooLarge();
+    let r;
+    try { r = await outside(`${ARCHIVE}bundles/${entry.cid}.car`); } catch (e) { throw new LookupError('rpc', `could not reach the archive (${e.message})`); }
+    if (!r.ok) throw new LookupError('rpc', `the archive answered HTTP ${r.status}`);
+    const bytes = await cappedBytes(r, MAX_BUNDLE_BYTES).catch((e) => { throw new LookupError('rpc', `could not read the archived copy (${e.message})`); });
+    if (!bytes) throw tooLarge();
+    return openBundle(bytes, root);
+  })();
+  archived = { root, bundle, until: Date.now() + ARCHIVE_HOLD_MS };
+  bundle.catch(() => { if (archived && archived.bundle === bundle) archived = null; });
+  return bundle;
+}
+
+// `read()` from the endpoints; when none of them could be reached, `take(bundle)` from the archive. While a
+// bundle of the root is held it is used first. An answer that failed a check is never replaced from the archive.
+async function orArchive(root, read, take) {
+  if (archived && archived.root === root && archived.until > Date.now()) {
+    const got = await archived.bundle.then(take, () => undefined);
+    if (got !== undefined) return got;
+  }
+  try { return await read(); } catch (e) {
+    if (e.kind !== 'rpc') throw e;
+    let got;
+    try { got = take(await fromArchive(root)); } catch (a) { throw a.kind === 'toolarge' ? a : e; }
+    if (got === undefined) throw e;
+    return got;
+  }
 }
 
 /* ── files ───────────────────────────────────────────────────────────────── */
@@ -451,10 +541,13 @@ async function oneOfFew(fn) {
 }
 
 const reading = new Map(); // cid -> Promise<Uint8Array>, so one file is assembled once however many ask
-function contentOf(cid, info) {
+function contentOf(cid, info, root) {
   if (bodies.has(cid)) return Promise.resolve(bodies.get(cid));
   if (!reading.has(cid)) {
-    reading.set(cid, oneOfFew(() => checkedRead((ctx) => (info.generation ? bamfsRead(ctx, cid, info) : readFile(ctx, cid, info)))).then((body) => { remember(cid, body); return body; }));
+    // A record that came from a bundle cannot be read from the stores, so its bytes come from a bundle too.
+    const read = () => (info.archive ? Promise.reject(new LookupError('rpc', 'the endpoints could not be reached')) : checkedRead((ctx) => (info.generation ? bamfsRead(ctx, cid, info) : readFile(ctx, cid, info))));
+    const take = (bundle) => { const body = bundle.body(cid); if (body) fromBundle.add(cid); return body; };
+    reading.set(cid, oneOfFew(() => orArchive(root, read, take)).then((body) => { remember(cid, body); return body; }));
     reading.get(cid).finally(() => reading.delete(cid)).catch(() => {});
   }
   return reading.get(cid);
@@ -493,6 +586,27 @@ function problem(request, status, title, detail) {
     (gatewayUrl(target) ? `<p><a href="${esc(gatewayUrl(target))}">Open this project on ABX FS's own gateway</a></p>` : '') +
     `<p><a href="${OWN}info.html">What this viewer read and checked, and how to reset it</a></p></main>`,
     { status, headers: { 'content-type': 'text/html; charset=utf-8', 'x-content-type-options': 'nosniff', 'content-security-policy': PAGE_CSP } },
+  );
+}
+
+// No endpoint gave the project's current root, and this worker holds none from before. The archive cannot say
+// which version is current, so nothing is shown here: the newest version the build's own list of bundles has
+// is offered at its fixed address, where every byte is checked against that root.
+async function noRootPage(request, e) {
+  const [status, title] = WHY.rpc;
+  if (request.mode !== 'navigate') return problem(request, status, title, e.message);
+  const mine = (await versionsAt(OWN_MANIFEST)).filter((v) => v.project.chain === target.chainId && String(v.project.org).toLowerCase() === target.org && v.project.token === target.token &&
+    typeof v.root === 'string' && /^0x[0-9a-f]{64}$/.test(v.root) && v.seen && Number.isSafeInteger(v.seen.block));
+  const newest = mine.sort((a, b) => b.seen.block - a.seen.block)[0];
+  const at = newest && viewUrl({ kind: 'root', chainId: target.chainId, root: newest.root }, self.location);
+  const date = newest && typeof newest.seen.date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(newest.seen.date) ? ` from ${newest.seen.date}` : '';
+  return new Response(
+    `<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">` +
+    `<title>${esc(title)}</title><link rel="stylesheet" href="${OWN}view.css">` +
+    `<main><h1>${esc(title)}</h1><p>No endpoint gave the current version of this project, so this viewer does not know which version is current. (${esc(e.message)})</p>` +
+    (at ? `<p>The newest version in the archive is${date}. The owner may have replaced it since then. <a href="${esc(at)}">Open that version at its own address</a></p>` : '') +
+    `<p><a href="${OWN}info.html">What this viewer read and checked, and how to reset it</a></p></main>`,
+    { status, headers: { 'content-type': 'text/html; charset=utf-8', 'x-content-type-options': 'nosniff', 'content-security-policy': PAGE_CSP, 'cache-control': 'no-store' } },
   );
 }
 
@@ -700,7 +814,11 @@ async function answer(event) {
   const { request } = event;
   const url = new URL(request.url);
   try {
-    const root = await rootFor(event);
+    let root;
+    try { root = await rootFor(event); } catch (e) {
+      if (e.kind === 'rpc' && target.kind === 'project') return noRootPage(request, e);
+      throw e;
+    }
     const tree = await treeOf(root);
     let path;
     try { path = decodeURIComponent(url.pathname).replace(/^\/+/, ''); } catch { return problem(request, 400, 'Not a valid address', url.pathname); }
@@ -715,7 +833,7 @@ async function answer(event) {
     const found = tree.files.get(path);
     const entry = found || tree.files.get('404.html');
     if (!entry) return problem(request, 404, 'Not in this project', `There is no ${path || 'such path'} under root ${root}.`);
-    const body = await contentOf(entry.cid, entry.info);
+    const body = await contentOf(entry.cid, entry.info, root);
     const headers = {
       'content-type': safeMime(entry.info.mime),
       'x-content-type-options': 'nosniff',
@@ -725,6 +843,7 @@ async function answer(event) {
       'x-abxfs-file': entry.cid,
     };
     if (head && head.stale && target.kind === 'project') headers['x-abxfs-version'] = 'read earlier; the endpoints cannot be reached now';
+    if (fromBundle.has(entry.cid)) headers['x-abxfs-source'] = 'archive; checked against the root';
     if (!found) return new Response(request.method === 'HEAD' ? null : body, { status: 404, headers });
     return withRange(request, body, { ...headers, 'accept-ranges': 'bytes' });
   } catch (e) {
@@ -775,6 +894,7 @@ self.addEventListener('message', (event) => {
       out.project = [...tree.files].map(([path, f]) => ({
         path, cid: f.cid, size: f.info.size, mime: f.info.mime, codec: f.info.codecName, checked: bodies.has(f.cid),
       }));
+      if (treeHeld.has(root) || [...tree.files.values()].some((f) => fromBundle.has(f.cid))) out.archive = new URL(ARCHIVE).host;
     } catch (e) {
       out.error = e.message || String(e);
     }
