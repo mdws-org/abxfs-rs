@@ -53,6 +53,10 @@ jobs:
         run: node tests/verdict.mjs && node tests/verdict-mutants.mjs
       - name: Current-root rule, the stop-on-mismatch rule, and the warning for a token page computed differently
         run: node tests/head-rule.mjs && node tests/settle.mjs && node tests/recheck.mjs
+      - name: Archive bundles read in the worker, against the archive's vectors, with one value changed, at the limits, then each check removed in turn
+        run: node tests/bundle-vectors.mjs && node tests/bundle-tamper.mjs && node tests/bundle-limits.mjs && node tests/bundle-mutants.mjs
+      - name: The archive fallback, case by case in the built worker, then each part removed in turn
+        run: node tests/fallback.mjs && node tests/fallback-mutants.mjs
   reader:
     runs-on: ubuntu-latest
     steps:
