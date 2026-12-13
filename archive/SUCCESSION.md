@@ -7,6 +7,7 @@ This note is for anyone who finds the ABX archive with nobody left to run it. It
 - `archive/ARCHIVE.md`: the format of a bundle. A bundle is one file that holds one version of one ABX project: every byte of its files, and the proof that the project named that version at a stated Ethereum block. This document is the whole definition.
 - `archive/manifest.json`: the list of every bundle made, with its IPFS CID, its proof kind and its anchor block. The from-chain viewer serves a copy at `/_abxfs/archive/manifest.json` on its hosts.
 - The bundles themselves, in three places: as files of the release `archive-bundles` of this repository (https://github.com/mdws-org/abxfs-rs/releases/tag/archive-bundles), each named `<cid>.car`, with a copy of the manifest; pinned on IPFS on two servers; and kept as files on the machine that made them.
+- The from-chain viewer reads a bundle itself when no endpoint can give a root's files (`site/bundle.js`): it fetches `bundles/<cid>.car` from https://fromchain-archive.pages.dev/, which also serves the manifest, and checks every byte against a root it got from the chain. It never takes a root from the archive.
 - Verifiers that read only the bundle: `abxfs-rs verify-bundle` (Rust, in this repository), and two others written from the specification by other authors (`archive/verifiers/`).
 - `archive/vectors/`: test bundles, each with the output a verifier must give.
 

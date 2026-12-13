@@ -267,4 +267,4 @@ async function readFile(ctx, cid, info) {
   return body;
 }
 
-export { STORES, decodeEach, inflate, readFile, walk };
+export { STORES, decodeEach, inflate, readFile, shown, usable, walk };

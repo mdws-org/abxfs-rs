@@ -1,0 +1,38 @@
+{
+  "about": "Cases for the archive fallback, written before site/bundle.js and the worker change. The runners (tests/bundle-vectors.mjs, tests/fallback-page.mjs) read this file and never edit it.",
+  "vectors": {
+    "source": "archive/vectors: every <name>.car with its <name>.out, as tools/archive/check-vectors.sh reads them",
+    "reader": "site/bundle.js checks the container and the content against the root in the index. It does not check the binding proof: in the viewer the root comes from the endpoints, never from a bundle.",
+    "rules": [
+      { "when": "the .out does not start with 'reject '", "must": "accept", "and": "the lines from the first 'd ' or 'f ' line to the 'end' line, built from what the reader returned (archive/ARCHIVE.md section 11), equal the same lines of the .out byte for byte" },
+      { "when": "the .out starts with 'reject content'", "must": "refuse" },
+      { "when": "the .out starts with 'reject container', 'reject index', 'reject proof', 'reject binding' or 'reject param'", "must": "refuse, or accept with exactly the listing of an accepted vector that has the same root; an accepted listing no accepted vector has fails" },
+      { "when": "any vector, opened with a root that differs from its index's root in one hex digit", "must": "refuse" }
+    ],
+    "counts": "the runner prints how many vectors each rule covered and fails if any vector is covered by no rule"
+  },
+  "page": {
+    "setup": "a real project served by the built viewer on localhost, its files compared with an oracle folder as tests/page-check.mjs does; the test answers the endpoints and the archive host itself, so nothing depends on live servers",
+    "cases": [
+      { "name": "endpoints up", "endpoints": "answer", "archive": "answers", "want": { "files": "all equal the oracle", "bundleFetches": 0, "sourceHeader": "absent" } },
+      { "name": "endpoints blocked for files", "endpoints": "answer the root, fail every directory and file read with a network error", "archive": "answers", "want": { "files": "all equal the oracle", "bundleFetches": 1, "sourceHeader": "present on every file" } },
+      { "name": "endpoints answer 429", "endpoints": "answer the root, answer HTTP 429 to every directory and file read", "archive": "answers", "want": { "files": "all equal the oracle", "bundleFetches": 1, "sourceHeader": "present on every file" } },
+      { "name": "one endpoint up", "endpoints": "all but one fail with a network error", "archive": "answers", "want": { "files": "all equal the oracle", "bundleFetches": 0, "sourceHeader": "absent" } },
+      { "name": "a failed check is not a fallback", "endpoints": "answer the root, return one changed hex digit in every directory and file reply", "archive": "answers", "want": { "status": 502, "title": "The chain’s answer did not check out", "bundleFetches": 0 } },
+      { "name": "mirror down also", "endpoints": "answer the root, fail every directory and file read with a network error", "archive": "fails with a network error", "want": { "status": 502, "title": "Could not reach the chain" } },
+      { "name": "no bundle listed", "endpoints": "answer the root, fail every directory and file read with a network error", "archive": "answers a manifest that does not list this root", "want": { "status": 502, "title": "Could not reach the chain", "bundleFetches": 0 } },
+      { "name": "bundle of another root", "endpoints": "answer the root, fail every directory and file read with a network error", "archive": "answers, but the manifest names the bundle of another version for this root", "want": { "status": 502, "title": "Could not reach the chain", "shown": "no byte of the other version" } },
+      { "name": "one changed byte in the bundle", "endpoints": "answer the root, fail every directory and file read with a network error", "archive": "answers the right bundle with one byte of one file changed", "want": { "status": 502, "title": "Could not reach the chain", "shown": "no byte of the changed bundle" } },
+      { "name": "bundle over 64 MiB", "endpoints": "answer the root, fail every directory and file read with a network error", "archive": "answers a manifest that gives the bundle more than 67108864 bytes, and a body that long", "want": { "status": 502, "title": "Too large to show here" } },
+      { "name": "manifest lies about the size", "endpoints": "answer the root, fail every directory and file read with a network error", "archive": "the manifest gives a small size, the body is more than 67108864 bytes", "want": { "status": 502, "title": "Too large to show here", "read": "the download stops at the limit" } },
+      { "name": "nothing from a bundle is stored", "endpoints": "answer the root, fail every directory and file read with a network error", "archive": "answers", "want": { "storage": "no Cache Storage entry of the origin holds bytes of the bundle or of a file read from it" } },
+      { "name": "storage cannot plant a bundle", "endpoints": "answer the root, fail every directory and file read with a network error", "archive": "answers", "before": "a script of the page writes entries under every key the worker uses, naming another host for the archive and holding another bundle", "want": { "files": "all equal the oracle", "fetchedFrom": "only the archive host in the build" } },
+      { "name": "bundle held for 5 minutes", "endpoints": "answer the root, fail every directory and file read with a network error", "archive": "answers", "steps": "load the page twice within 5 minutes, then once more after the worker's clock passes 5 minutes", "want": { "bundleFetches": 2, "endpointReads": "tried again on the third load before the second fetch" } },
+      { "name": "no root, project address", "endpoints": "every request fails with a network error, and the worker has no root in memory", "archive": "answers", "want": { "status": 502, "title": "Could not reach the chain", "offer": "one link to the root address of the newest version of this project in the manifest inside the build, with its date", "shown": "no file of any version at the project address" } },
+      { "name": "no root, nothing archived", "endpoints": "every request fails with a network error", "archive": "answers", "manifest": "the manifest in the build lists no version of this project", "want": { "status": 502, "title": "Could not reach the chain", "offer": "none" } },
+      { "name": "root read before stays in use", "endpoints": "answer once, then every request fails with a network error", "archive": "answers", "want": { "files": "all equal the oracle", "versionHeader": "read earlier; the endpoints cannot be reached now", "sourceHeader": "present on files not in memory" } },
+      { "name": "root address", "address": "the r<chain>-<root> address of the same version", "endpoints": "every request fails with a network error", "archive": "answers", "want": { "files": "all equal the oracle", "bundleFetches": 1 } },
+      { "name": "info page says so", "endpoints": "answer the root, fail every directory and file read with a network error", "archive": "answers", "want": { "infoPage": "a row 'Files read from' that names the archive host and says each byte is checked against the root", "absentWhen": "the endpoints answer" } }
+    ]
+  }
+}

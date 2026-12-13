@@ -619,4 +619,4 @@ async function readFile(ctx, cid, info) {
   return content;
 }
 
-export { CHAINS, LookupError, ZERO, fromHex, hash, host, ok, quantity, readFile, reader, rpc, runViews, toHex, view, walk, word };
+export { CHAINS, LookupError, ZERO, entryName, fromHex, hash, host, ok, quantity, readFile, reader, rpc, runViews, toHex, view, walk, word };
