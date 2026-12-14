@@ -6,6 +6,7 @@
 // usage: tools/build-view.py && node tests/fallback.mjs [path to the built sw.js]
 import { createHash } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
+import { pathToFileURL } from 'node:url';
 const here = (p) => new URL(p, import.meta.url);
 const sha = (b) => createHash('sha256').update(b).digest('hex');
 const cases = JSON.parse(await readFile(here('./fallback-cases.json'), 'utf8')).page.cases;
@@ -35,7 +36,7 @@ let serial = 0;
 //   endpoints.reads  'answer' | 'down' | '429' | 'flip' | 'one' the directory and file reads ('one': only the last endpoint answers)
 //   archive          { manifest, car } each a value, or 'down'; car may be a number of bytes to send
 async function worker({ label = PROJECT, endpoints = { root: 'answer', reads: 'answer' }, archive = { manifest: manifestOf(mine.car), car: mine.car }, ownManifest = manifestOf(mine.car), planted = null } = {}) {
-  const w = { endpoints, archive, stats: { bundleFetches: 0, bundleBytesSent: 0, manifestFetches: 0, reads: 0, archiveHosts: new Set(), log: [] }, cache: new Map() };
+  const w = { endpoints, archive, rootValue: ROOT, stats: { bundleFetches: 0, bundleBytesSent: 0, manifestFetches: 0, reads: 0, archiveHosts: new Set(), log: [] }, cache: new Map() };
   const handlers = {};
   const origin = `http://${label}.localhost:8853`;
   globalThis.self = { location: { hostname: `${label}.localhost`, origin, href: origin + '/' }, addEventListener: (type, fn) => { handlers[type] = fn; }, clients: { claim: async () => {}, matchAll: async () => [] }, skipWaiting() {} };
@@ -61,7 +62,7 @@ async function worker({ label = PROJECT, endpoints = { root: 'answer', reads: 'a
       if (mode === '429') return new Response('slow down', { status: 429 });
       if (method === 'eth_chainId') return reply('0x' + Number(CHAIN_ID).toString(16));
       if (method === 'eth_blockNumber') return reply('0x1900000');
-      if (forRoot) return reply(ROOT + '00'.repeat(64));
+      if (forRoot) return reply(w.rootValue + '00'.repeat(64));
       const result = fx.replies[`${method} ${JSON.stringify(params)}`];
       if (result === undefined) return json({ jsonrpc: '2.0', id: 1, error: { code: -32000, message: 'not recorded' } });
       if (mode === 'flip') { const at = result.length - 9; return reply(result.slice(0, at) + (result[at] === '0' ? '1' : '0') + result.slice(at + 1)); }
@@ -76,6 +77,7 @@ async function worker({ label = PROJECT, endpoints = { root: 'answer', reads: 'a
     if (url.startsWith(ARCHIVE + 'bundles/')) {
       w.stats.bundleFetches++; w.stats.log.push('bundle');
       if (w.archive.car === 'down') throw new TypeError('connection refused');
+      if (w.archive.car && typeof w.archive.car.then === 'function') return new Response(await w.archive.car);
       if (typeof w.archive.car === 'number') {
         let left = w.archive.car;
         return new Response(new ReadableStream({ pull(c) { const n = Math.min(left, 1 << 20); if (!n) return c.close(); left -= n; w.stats.bundleBytesSent += n; c.enqueue(new Uint8Array(n)); } }));
@@ -175,6 +177,10 @@ const RUN = {
   },
 };
 
+const setSkew = (ms) => { skew = ms; };
+export { worker, expect, sha, manifestOf, setSkew, mine, ROOT, ORACLE, PROJECT, ROOT_LABEL, CHAIN_ID, ORG, TOKEN, DOWN };
+
+if (import.meta.url === pathToFileURL(process.argv[1]).href) {
 let bad = 0;
 for (const c of cases) {
   const out = [];
@@ -186,3 +192,4 @@ for (const c of cases) {
 for (const name of Object.keys(RUN)) if (!cases.some((c) => c.name === name)) { bad++; console.log(`FAIL a runner named "${name}" has no case`); }
 console.log(bad ? `${bad} of ${cases.length} FAILED` : `ok: ${cases.length} cases`);
 process.exit(bad ? 1 : 0);
+}

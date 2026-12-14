@@ -56,7 +56,7 @@ jobs:
       - name: Archive bundles read in the worker, against the archive's vectors, with one value changed, at the limits, then each check removed in turn
         run: node tests/bundle-vectors.mjs && node tests/bundle-tamper.mjs && node tests/bundle-limits.mjs && node tests/bundle-mutants.mjs
       - name: The archive fallback, case by case in the built worker, then each part removed in turn
-        run: node tests/fallback.mjs && node tests/fallback-mutants.mjs
+        run: node tests/fallback.mjs && node tests/fallback-state.mjs && node tests/fallback-mutants.mjs
   reader:
     runs-on: ubuntu-latest
     steps:

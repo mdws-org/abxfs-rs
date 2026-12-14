@@ -1,5 +1,5 @@
-// The built worker with one part of the archive fallback removed at a time; tests/fallback.mjs must FAIL against
-// each.
+// The built worker with one part of the archive fallback removed at a time; tests/fallback.mjs or
+// tests/fallback-state.mjs must FAIL against each.
 // usage: tools/build-view.py && node tests/fallback-mutants.mjs
 import { readFile, writeFile, rm } from 'node:fs/promises';
 import { spawnSync } from 'node:child_process';
@@ -20,10 +20,15 @@ const MUTANTS = [
   ['the archive named to the info page', "      if (treeHeld.has(root) || [...tree.files.values()].some((f) => fromBundle.has(f.cid))) out.archive = new URL(ARCHIVE).host;", ''],
   ['the archive named only after a fallback', "if (treeHeld.has(root) || [...tree.files.values()].some((f) => fromBundle.has(f.cid))) out.archive", "out.archive"],
   ['the archive asked only when no endpoint could be reached', "  try { return await read(); } catch (e) {\n    if (e.kind !== 'rpc') throw e;", "  try { await read(); throw new LookupError('rpc', 'x'); } catch (e) {\n    if (e.kind !== 'rpc') throw e;"],
+  ['a bundle\'s own hold, not the slot\'s', "(bundle) => { treeHeld.set(root, bundle.until); return bundle.tree; }", "(bundle) => { treeHeld.set(root, archived.until); return bundle.tree; }"],
+  ['a manifest org that is a string', "typeof v.project.org === 'string' && v.project.org.toLowerCase() === target.org", "String(v.project.org).toLowerCase() === target.org"],
   ['the archive\'s address fixed in the build', "for (const url of [`${ARCHIVE}manifest.json`, OWN_MANIFEST]) {", "for (const url of [(custom || ARCHIVE) + 'manifest.json', OWN_MANIFEST]) {"],
 ];
 // What changes no outcome when removed alone: another check covers it, or it only saves a wait.
 const SECOND_GUARDS = [
+  ['the bundle let go when its hold ends (memory only: a held bundle is not used after its hold either way)', "  bundle.then(() => setTimeout(drop, ARCHIVE_HOLD_MS), drop);", "  bundle.catch(drop);"],
+  ['the archive mark dropped when the endpoints give a file again (only seen after the file leaves memory)', ".then((body) => { fromBundle.delete(cid); return body; })", ""],
+  ['awaiting the no-root page (only matters when the page itself fails, which the org check above prevents)', "return await noRootPage(request, e);", "return noRootPage(request, e);"],
   ['a held bundle used before the endpoints (it saves asking endpoints that have just failed)', "    const got = await archived.bundle.then(take, () => undefined);\n    if (got !== undefined) return got;", ''],
   ['the size in the manifest refused before the download', '    if (entry.bytes > MAX_BUNDLE_BYTES) throw tooLarge();', ''],
 ];
@@ -32,7 +37,8 @@ for (const [list, expectCaught] of [[MUTANTS, true], [SECOND_GUARDS, false]]) fo
   if (src.split(find).length !== 2) { console.log(`FAIL "${what}" does not match the source exactly once`); bad++; continue; }
   const file = join(root, `view-dist/_abxfs/.sw-mutant-${expectCaught ? 'm' : 'g'}${i}.js`);
   await writeFile(file, src.replace(find, put));
-  const r = spawnSync(process.execPath, [join(root, 'tests/fallback.mjs'), file], { encoding: 'utf8' });
+  let r = spawnSync(process.execPath, [join(root, 'tests/fallback.mjs'), file], { encoding: 'utf8' });
+  if (r.status === 0) r = spawnSync(process.execPath, [join(root, 'tests/fallback-state.mjs'), file], { encoding: 'utf8' });
   await rm(file);
   const caught = r.status === 1;
   if (caught !== expectCaught) bad++;
