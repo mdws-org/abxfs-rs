@@ -18,7 +18,7 @@ jobs:
         run: python3 tools/fork-watch.py
       - name: Age of the shipped block roots
         run: python3 tools/checkpoint.py --check --warn-days 10
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           node-version: 22
       - name: A project's root is still provable from the shipped block root
