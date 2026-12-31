@@ -70,7 +70,7 @@ jobs:
         run: cargo build --release --locked && cargo test --release --locked
       - name: Every archive test vector gives the output its .out file names (archive/ARCHIVE.md section 14)
         run: tools/archive/check-vectors.sh ./target/release/abxfs-rs verify-bundle
-      - uses: actions/setup-go@v5
+      - uses: actions/setup-go@v7
         with:
           go-version: '1.27'
       - name: The two independent verifiers give the same output on every vector
