@@ -1,5 +1,7 @@
 # abxfs-rs
 
+[![OpenSSF Scorecard](https://api.scorecard.dev/projects/github.com/mdws-org/abxfs-rs/badge)](https://scorecard.dev/viewer/?uri=github.com/mdws-org/abxfs-rs)
+
 An independent Rust implementation of the ABX FS content layer. It computes, offline, every id the official TypeScript SDK computes for a folder upload: FastCDC chunk boundaries, Solady FastLZ per-chunk compression and backend choice, chunk ids, chunk-node and entry-node trees, file CIDs, directory CIDs, the root, and each file's IPFS CIDv1. Files are selected and typed the way the official CLI selects them (`abxfs upload`). It also reads roots back from chain, checking every id against the bytes returned, and compares a local folder with a root on chain.
 
 Implements the ABX FS content layer as specified by Art Blocks' MIT-licensed @artblocks/abxfs-sdk; not affiliated with Art Blocks.
