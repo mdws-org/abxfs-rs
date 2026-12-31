@@ -29,7 +29,7 @@ sha2 = "0.10"
 rayon = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-flate2 = "=1.1.10"
+flate2 = "=1.1.11"
 brotli-decompressor = "=6.2.0"
 ruzstd = "=0.9.1"
 ureq = { version = "2.12", default-features = false, features = ["tls", "gzip", "json"], optional = true }
