@@ -1,0 +1,3 @@
+# The viewer pages carry <meta name="robots" content="noindex">; crawling stays allowed so crawlers can read it.
+User-agent: *
+Allow: /

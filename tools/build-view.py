@@ -39,7 +39,7 @@ def build():
     if OUT.exists():
         shutil.rmtree(OUT)
     (OUT / "_abxfs").mkdir(parents=True)
-    for name in ("index.html", "_headers"):
+    for name in ("index.html", "_headers", "robots.txt"):
         shutil.copyfile(VIEW / name, OUT / name)
     for name in OWN:
         shutil.copyfile(VIEW / name, OUT / "_abxfs" / name)
